@@ -1,25 +1,34 @@
-/** `npx simpledatalogs init`: detects the framework, writes the snippet and key with minimal changes after showing a diff, and sends a test event. */
+/** `npx simpledatalogs init`: detects the framework, writes the snippet and key with minimal changes after showing a diff, starts a project when there is no key yet, and sends a test event. */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 /** The production ingest host and app, overridable with --endpoint and --app-url (or the exact page with --dashboard-url). */
 export const DEFAULT_ENDPOINT = 'https://edge.simpledatalogs.com'
 export const DEFAULT_APP_URL = 'https://simpledatalogs.com'
 
-// Each framework's display name, whether it runs in a browser (public keys only), and how the package is installed.
+// Each framework's display name, whether it runs in a browser (public keys only), how the package is installed, where the key lives, and what a new project calls it.
+const WEBSITE = { name: 'Website', platform: 'web' }
 const FRAMEWORKS = {
-  nextjs: { name: 'Next.js', isBrowser: true, install: 'npm' },
-  nuxt: { name: 'Nuxt', isBrowser: true, install: 'npm' },
-  sveltekit: { name: 'SvelteKit', isBrowser: true, install: 'npm' },
-  'vite-react': { name: 'React (Vite)', isBrowser: true, install: 'npm' },
-  'vite-vue': { name: 'Vue (Vite)', isBrowser: true, install: 'npm' },
-  expo: { name: 'React Native / Expo', isBrowser: true, install: 'npm' },
-  html: { name: 'Plain HTML', isBrowser: true, install: 'none' },
-  node: { name: 'Node', isBrowser: false, install: 'npm' },
-  laravel: { name: 'Laravel', isBrowser: false, install: 'composer' },
+  nextjs: { name: 'Next.js', isBrowser: true, install: 'npm', envFile: '.env.local', envVariable: 'NEXT_PUBLIC_SIMPLEDATALOGS_KEY', deployment: WEBSITE },
+  nuxt: { name: 'Nuxt', isBrowser: true, install: 'npm', deployment: WEBSITE },
+  sveltekit: { name: 'SvelteKit', isBrowser: true, install: 'npm', envFile: '.env', envVariable: 'PUBLIC_SIMPLEDATALOGS_KEY', deployment: WEBSITE },
+  'vite-react': { name: 'React (Vite)', isBrowser: true, install: 'npm', envFile: '.env.local', envVariable: 'VITE_SIMPLEDATALOGS_KEY', deployment: WEBSITE },
+  'vite-vue': { name: 'Vue (Vite)', isBrowser: true, install: 'npm', envFile: '.env.local', envVariable: 'VITE_SIMPLEDATALOGS_KEY', deployment: WEBSITE },
+  expo: { name: 'React Native / Expo', isBrowser: true, install: 'npm', envFile: '.env', envVariable: 'EXPO_PUBLIC_SIMPLEDATALOGS_KEY', deployment: { name: 'App', platform: 'other' } },
+  html: { name: 'Plain HTML', isBrowser: true, install: 'none', deployment: WEBSITE },
+  node: { name: 'Node', isBrowser: false, install: 'npm', envFile: '.env', envVariable: 'SIMPLEDATALOGS_KEY', deployment: { name: 'Server', platform: 'server' } },
+  laravel: { name: 'Laravel', isBrowser: false, install: 'composer', envFile: '.env', envVariable: 'SIMPLEDATALOGS_KEY', deployment: { name: 'Server', platform: 'server' } },
 }
+
+// Stands in for the key of a project not started yet, in a diff shown before asking.
+const PENDING_PUBLIC_KEY = 'sdl_pub_(new key)'
+const PENDING_SECRET_KEY = 'sdl_sec_(new key)'
+
+// A brand-new key reaches the ingest servers within about 30 seconds; the test event retries meanwhile.
+const NEW_KEY_RETRIES = 3
+const NEW_KEY_RETRY_DELAY_MS = 10_000
 
 // The script tag URL, pinned to this package's version.
 const SCRIPT_TAG_VERSION = '0.5.0'
@@ -177,6 +186,27 @@ function addEnvChange(projectDir, envPath, variableName, value, plan) {
   else after = `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${variableLine}\n`
 
   plan.changes.push({ path: envPath, before, after })
+  addGitIgnoreChange(projectDir, envPath, plan)
+}
+
+// Adds the env file to an existing .gitignore that doesn't already cover it, so the key is never committed.
+function addGitIgnoreChange(projectDir, envPath, plan) {
+  const before = readText(join(projectDir, '.gitignore'))
+  if (before === null || isIgnored(before, envPath)) return
+
+  const after = `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${envPath}\n`
+  plan.changes.push({ path: '.gitignore', before, after })
+}
+
+// True when a .gitignore line (a name, or a pattern with * wildcards) matches the file at the project's root.
+function isIgnored(gitIgnoreText, filePath) {
+  return gitIgnoreText.split('\n').some((rawLine) => {
+    const pattern = rawLine.trim().replace(/^\//, '')
+    if (pattern === '' || pattern.startsWith('#') || pattern.startsWith('!')) return false
+
+    const patternRegex = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`)
+    return patternRegex.test(filePath)
+  })
 }
 
 // A new file with the snippet; an existing one is left alone, with a note.
@@ -294,76 +324,199 @@ export async function sendTestEvent({ endpoint, ingestKey, framework, fetchFunct
   }
 }
 
-/** Runs the whole flow; `io` carries the prompt, the output and fetch, so tests can drive it. Returns the exit code. */
+/** Starts a project with no account through the app's claim API: one key for the framework's deployment and a link for the person to keep it. */
+export async function startProject({ appUrl, projectName, deployment, fetchFunction = globalThis.fetch }) {
+  try {
+    const response = await fetchFunction(`${appUrl.replace(/\/+$/, '')}/api/claims`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'simpledatalogs-cli/0.5.0' },
+      body: JSON.stringify({ project_name: projectName, deployments: [deployment] }),
+      signal: AbortSignal.timeout(15_000),
+    })
+
+    const answer = await response.json().catch(() => ({}))
+
+    if (response.status === 201) return { ok: true, key: answer.keys?.[0]?.key, claimUrl: answer.claim_url, expiresAt: answer.expires_at }
+    if (response.status === 404) return { ok: false, message: `Starting a project without an account isn't open yet. Sign up at ${appUrl}, make a key, and run again with --key.` }
+
+    return { ok: false, message: answer.error ?? `The project could not be started (${response.status}).` }
+  } catch {
+    return { ok: false, message: 'Could not reach simpledatalogs to start a project; check the connection, or pass --key.' }
+  }
+}
+
+/** Runs the whole flow; `io` carries the prompt, the output, fetch, sleep and whether a person is at the terminal, so tests can drive it. Returns the exit code. */
 export async function runInit(cliArguments, io) {
   const options = parseArguments(cliArguments)
   const projectDir = options.dir ?? io.cwd
-  const print = io.print
+  const appUrl = options.appUrl ?? DEFAULT_APP_URL
+  const isInteractive = (io.isInteractive ?? true) && !options.json
+
+  // With --json, everything goes into one object printed at the end.
+  const result = { framework: null, key_source: null, changes: [], written: false, notes: [] }
+  const print = options.json ? () => {} : io.print
+  const finish = (exitCode, extra = {}) => {
+    if (options.json) io.print(JSON.stringify({ ...result, ...extra, exit_code: exitCode }, null, 2))
+    return exitCode
+  }
 
   // 1. Detect the framework.
   const framework = options.framework ?? detectFramework(projectDir)
 
   if (framework === null || !FRAMEWORKS[framework]) {
-    print('Could not tell which framework this is. Run it in your project folder, or pass --framework (nextjs, nuxt, sveltekit, vite-react, vite-vue, expo, html, node, laravel).')
-    return 1
+    const message = 'Could not tell which framework this is. Run it in your project folder, or pass --framework (nextjs, nuxt, sveltekit, vite-react, vite-vue, expo, html, node, laravel).'
+    print(message)
+    return finish(1, { error: message })
   }
 
   const frameworkInfo = FRAMEWORKS[framework]
+  result.framework = framework
   print(`Detected ${frameworkInfo.name}.`)
 
-  // 2. Read or ask for the key; browser code may only ship a public key.
-  const ingestKey = (options.key ?? io.env.SIMPLEDATALOGS_KEY ?? (await io.ask(frameworkInfo.isBrowser ? 'Public ingest key (sdl_pub_…): ' : 'Ingest key (sdl_sec_… for servers): '))).trim()
+  // 2. The key: a flag, the environment, the project's own env file, a typed one, or a new project after the yes.
+  let { key: ingestKey, source: keySource } = findKey(options, io.env, projectDir, frameworkInfo)
 
-  if (!/^sdl_(pub|sec)_\S+$/.test(ingestKey)) {
-    print('That does not look like an ingest key (sdl_pub_… or sdl_sec_…). Copy one from your environment\'s Keys page.')
-    return 1
+  if (ingestKey === null && isInteractive && !options.yes && !options.dryRun) {
+    const typedKey = (await io.ask(`${frameworkInfo.isBrowser ? 'Public ingest key (sdl_pub_…)' : 'Ingest key (sdl_sec_… for servers)'}, or Enter to start a new project without an account: `)).trim()
+    if (typedKey !== '') [ingestKey, keySource] = [typedKey, 'typed']
   }
 
-  if (frameworkInfo.isBrowser && ingestKey.startsWith('sdl_sec_')) {
-    print('A secret key would ship to every visitor. Use a public key (sdl_pub_…) here.')
-    return 1
+  let isStartingProject = ingestKey === null
+
+  if (!isStartingProject) {
+    if (!/^sdl_(pub|sec)_\S+$/.test(ingestKey)) {
+      const message = 'That does not look like an ingest key (sdl_pub_… or sdl_sec_…). Copy one from your environment\'s Keys page.'
+      print(message)
+      return finish(1, { error: message })
+    }
+
+    if (frameworkInfo.isBrowser && ingestKey.startsWith('sdl_sec_')) {
+      const message = 'A secret key would ship to every visitor. Use a public key (sdl_pub_…) here.'
+      print(message)
+      return finish(1, { error: message })
+    }
   }
 
-  // 3. Plan, show the diff, and ask before writing.
-  const plan = planChanges(projectDir, framework, ingestKey)
+  // 3. Plan with the key (a placeholder until a new project starts), and show the diff.
+  const pendingKey = frameworkInfo.isBrowser ? PENDING_PUBLIC_KEY : PENDING_SECRET_KEY
+  let plan = planChanges(projectDir, framework, ingestKey ?? pendingKey)
+  result.changes = plan.changes.map((change) => ({ path: change.path, is_new_file: change.before === null, diff: renderDiff(change) }))
+  result.notes = plan.notes
 
   if (plan.changes.length === 0) {
+    // Already set up (a key inline in Nuxt or HTML, say): never start a second project.
+    isStartingProject = false
     print('Nothing to change: simpledatalogs is already set up here.')
   } else {
     print('')
     plan.changes.forEach((change) => print(`${renderDiff(change)}\n`))
+    if (isStartingProject) print(`A new project "${projectName(options, projectDir)}" starts only if you go ahead; (new key) is filled in then.\n`)
+  }
 
-    const shouldWrite = options.yes || /^y(es)?$/i.test((await io.ask('Write these changes? [y/N] ')).trim())
+  result.key_source = isStartingProject ? 'new_project' : keySource
+
+  if (options.dryRun) {
+    print('Dry run: nothing was written and no project was started.')
+    return finish(0, { dry_run: true })
+  }
+
+  // 4. Ask before writing; with nobody at the terminal, only --yes goes ahead.
+  if (plan.changes.length > 0 || isStartingProject) {
+    const shouldWrite = options.yes || (isInteractive && /^y(es)?$/i.test((await io.ask('Write these changes? [y/N] ')).trim()))
 
     if (!shouldWrite) {
-      print('Nothing was written.')
-      return 1
+      print(isInteractive ? 'Nothing was written.' : 'Nothing was written: run again with --yes to write these changes, or --dry-run to only see them.')
+      return finish(isInteractive ? 1 : 2, { needs_confirmation: !isInteractive })
+    }
+  }
+
+  // 5. Start the project now that the answer is yes, then plan again with its real key.
+  if (isStartingProject) {
+    const started = await startProject({ appUrl, projectName: projectName(options, projectDir), deployment: frameworkInfo.deployment, fetchFunction: io.fetch })
+
+    if (!started.ok || typeof started.key !== 'string') {
+      print(started.message ?? 'The project could not be started.')
+      return finish(1, { error: started.message })
     }
 
+    ingestKey = started.key
+    result.claim_url = started.claimUrl
+    result.claim_expires_at = started.expiresAt
+    plan = planChanges(projectDir, framework, ingestKey)
+  }
+
+  if (plan.changes.length > 0) {
     applyChanges(projectDir, plan.changes)
+    result.written = true
     print(`Wrote ${plan.changes.map((change) => change.path).join(', ')}.`)
   }
 
-  // 4. What is left to do by hand.
-  if (frameworkInfo.install === 'npm') print(`\nInstall the package: ${installCommand(projectDir)}`)
-  if (frameworkInfo.install === 'composer') print('\nInstall the package: composer require simpledatalogs/laravel')
+  // 6. What is left to do by hand.
+  result.install_command = frameworkInfo.install === 'npm' ? installCommand(projectDir) : frameworkInfo.install === 'composer' ? 'composer require simpledatalogs/laravel' : null
+  if (result.install_command) print(`\nInstall the package: ${result.install_command}`)
   plan.notes.forEach((note) => print(`- ${note}`))
 
-  // 5. A test event, so the dashboard shows something now.
-  if (!options.noTest) {
-    const status = await sendTestEvent({ endpoint: options.endpoint ?? DEFAULT_ENDPOINT, ingestKey, framework, fetchFunction: io.fetch })
+  // 7. A test event, so the dashboard shows something now; a new key gets a few tries while it reaches the ingest servers.
+  if (!options.noTest && ingestKey !== null) {
+    const retries = isStartingProject ? NEW_KEY_RETRIES : 0
+    const status = await sendTestEventWithRetries({ endpoint: options.endpoint ?? DEFAULT_ENDPOINT, ingestKey, framework, fetchFunction: io.fetch, sleep: io.sleep, retries })
+    result.test_status = status
 
     if (status === 202) print('\nTest event sent: look for "setup_test" in your environment.')
     else if (status === 401) print('\nThe key was refused (401). A brand-new key can take a few seconds to work; check it and run again.')
     else print(`\nThe test event did not go through (${status ?? 'network error'}); your setup is written, try again later.`)
   }
 
-  // The exact environment page when the app filled it in, else the app's home.
-  print(`Dashboard: ${dashboardLink(options)}`)
-  return 0
+  // 8. Where to look next: the claim link for a new project, else the dashboard; and the MCP line for the agent.
+  result.mcp_command = `claude mcp add --transport http simpledatalogs ${appUrl.replace(/\/+$/, '')}/mcp`
+
+  if (result.claim_url) {
+    print(`\nKeep this project: open ${result.claim_url} within 72 hours, then sign up or log in. Until then nobody can see its data, and after that its key stops working.`)
+  } else {
+    result.dashboard_url = dashboardLink(options)
+    print(`Dashboard: ${result.dashboard_url}`)
+  }
+
+  print(`Ask your agent about the data: ${result.mcp_command} (then /mcp to sign in).`)
+  return finish(0)
 }
 
-// Reads --key, --endpoint, --app-url, --dashboard-url, --framework, --dir, --yes and --no-test.
+// The key and where it came from: --key, SIMPLEDATALOGS_KEY in the environment, or the framework's env file; nulls when there is none.
+function findKey(options, env, projectDir, frameworkInfo) {
+  if (options.key) return { key: options.key.trim(), source: 'flag' }
+  if (env.SIMPLEDATALOGS_KEY) return { key: env.SIMPLEDATALOGS_KEY.trim(), source: 'environment' }
+
+  // A key init wrote before, so running it again changes nothing.
+  if (frameworkInfo.envFile) {
+    const envText = readText(join(projectDir, frameworkInfo.envFile)) ?? ''
+    const keyMatch = envText.match(new RegExp(`^${frameworkInfo.envVariable}=(sdl_(?:pub|sec)_\\S+)\\s*$`, 'm'))
+    if (keyMatch) return { key: keyMatch[1], source: 'env_file' }
+  }
+
+  return { key: null, source: null }
+}
+
+// The new project's name: --name, else package.json's name without its scope, else the folder's name.
+function projectName(options, projectDir) {
+  const packageName = readJson(join(projectDir, 'package.json'))?.name
+  const name = options.name ?? (typeof packageName === 'string' ? packageName.replace(/^@[^/]+\//, '') : basename(projectDir))
+
+  return name.slice(0, 60)
+}
+
+// Sends the test event, trying again on 401 while a new key is still on its way to the ingest servers.
+async function sendTestEventWithRetries({ retries, sleep = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)), ...eventOptions }) {
+  let status = await sendTestEvent(eventOptions)
+
+  for (let retryIndex = 0; retryIndex < retries && status === 401; retryIndex++) {
+    await sleep(NEW_KEY_RETRY_DELAY_MS)
+    status = await sendTestEvent(eventOptions)
+  }
+
+  return status
+}
+
+// Reads --key, --name, --endpoint, --app-url, --dashboard-url, --framework, --dir, --yes, --dry-run, --json and --no-test.
 function parseArguments(cliArguments) {
   const options = {}
 
@@ -373,12 +526,15 @@ function parseArguments(cliArguments) {
     const takeValue = () => inlineValue ?? cliArguments[++argumentIndex]
 
     if (flagName === '--key') options.key = takeValue()
+    else if (flagName === '--name') options.name = takeValue()
     else if (flagName === '--endpoint') options.endpoint = takeValue()
     else if (flagName === '--app-url') options.appUrl = takeValue()
     else if (flagName === '--dashboard-url') options.dashboardUrl = takeValue()
     else if (flagName === '--framework') options.framework = takeValue()
     else if (flagName === '--dir') options.dir = takeValue()
     else if (flagName === '--yes' || flagName === '-y') options.yes = true
+    else if (flagName === '--dry-run') options.dryRun = true
+    else if (flagName === '--json') options.json = true
     else if (flagName === '--no-test') options.noTest = true
   }
 

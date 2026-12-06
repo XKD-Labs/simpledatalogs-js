@@ -2,6 +2,19 @@
 
 All notable changes to the `simpledatalogs` npm package. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `npx simpledatalogs init` with no key starts a new project after you say yes, writes its key and prints a link to keep the project; a new key's test event retries while the key reaches the ingest servers.
+- `--dry-run` shows the changes without writing or starting anything; `--json` prints one object for coding agents; `--name` names a new project.
+- `init` reuses the key already in the framework's env file, so running it again changes nothing, and adds that env file to a `.gitignore` that misses it.
+- `init` prints the `claude mcp add` line for asking your agent about the data.
+
+### Changed
+
+- With no terminal attached and no `--yes`, `init` shows the diff and exits with code 2 instead of waiting for an answer.
+
 ## [0.5.0] - 2026-10-26
 
 ### Changed

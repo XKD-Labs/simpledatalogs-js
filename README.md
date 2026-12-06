@@ -80,8 +80,19 @@ sdl.installGlobalHandlers()
 npx simpledatalogs init
 ```
 
-It detects Next.js, Nuxt, SvelteKit, React or Vue on Vite, React Native/Expo, plain HTML, Node and Laravel, asks for the key (or takes `--key`), shows a diff of the few lines it adds, writes them only after you say yes, sends a `setup_test` event and prints the dashboard link.
-Browser frameworks get the one-line autocapture; flags: `--framework`, `--endpoint`, `--app-url`, `--dashboard-url`, `--yes`, `--no-test`.
+It detects Next.js, Nuxt, SvelteKit, React or Vue on Vite, React Native/Expo, plain HTML, Node and Laravel, takes the key (`--key`, `SIMPLEDATALOGS_KEY`, the one already in your env file, or typed), shows a diff of the few lines it adds, writes them only after you say yes, sends a `setup_test` event and prints the dashboard link.
+Browser frameworks get the one-line autocapture. It also adds the env file to an existing `.gitignore` that misses it.
+
+No account yet? With no key, it starts a new project after you say yes, writes its key, and prints a link to keep it: open it within 72 hours and sign up or log in.
+
+For coding agents and scripts:
+
+```sh
+npx simpledatalogs init --dry-run          # show the changes; write nothing, start nothing
+npx simpledatalogs init --yes --json       # go ahead without a prompt; one JSON object on stdout
+```
+
+With no terminal attached and no `--yes`, it shows the diff and exits with code 2. Other flags: `--name`, `--framework`, `--dir`, `--endpoint`, `--app-url`, `--dashboard-url`, `--no-test`.
 
 ## Autocapture (opt-in, 0.3.0)
 

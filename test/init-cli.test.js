@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -192,4 +192,114 @@ test('renderDiff keeps context around an edit', () => {
   const entryChange = plan.changes.find((change) => change.path === 'src/main.ts')
 
   assert.match(renderDiff(entryChange), /^--- src\/main\.ts\n\+\+\+ src\/main\.ts\n import \{ createApp \} from 'vue'\n import App from '\.\/App\.vue'\n\+import/)
+})
+
+// Runs the CLI with no person at the terminal, a fake claim API and scripted ingest answers; returns the exit code, the output, the claim requests and the ingest requests.
+async function runAsAgent(projectDir, cliArguments, { claimStatus = 201, ingestStatuses = [202] } = {}) {
+  const output = []
+  const claimRequests = []
+  const ingestRequests = []
+  const sleeps = []
+
+  const exitCode = await runInit(cliArguments, {
+    cwd: projectDir,
+    env: {},
+    isInteractive: false,
+    print: (text) => output.push(text),
+    ask: async () => assert.fail('nobody is at the terminal'),
+    sleep: async (delayMs) => sleeps.push(delayMs),
+    fetch: async (url, requestInit) => {
+      if (url.endsWith('/api/claims')) {
+        claimRequests.push(JSON.parse(requestInit.body))
+
+        const claimAnswer = claimStatus === 201
+          ? { keys: [{ key: SECRET_KEY, kind: 'secret' }], claim_url: 'https://simpledatalogs.com/claim/abc', expires_at: '2026-12-10T00:00:00Z' }
+          : { error: 'Too many projects started from this network; try again in an hour.' }
+
+        return new Response(JSON.stringify(claimAnswer), { status: claimStatus })
+      }
+
+      ingestRequests.push({ url, ...requestInit })
+      return new Response('{}', { status: ingestStatuses.shift() ?? 202 })
+    },
+  })
+
+  return { exitCode, output: output.join('\n'), claimRequests, ingestRequests, sleeps }
+}
+
+test('with no key, --yes starts a project after planning, writes its key and prints the claim link', async (testContext) => {
+  const projectDir = copyFixture(testContext, 'express')
+  const result = await runAsAgent(projectDir, ['--yes'], { ingestStatuses: [401, 202] })
+
+  assert.equal(result.exitCode, 0)
+  assert.deepEqual(result.claimRequests, [{ project_name: 'api', deployments: [{ name: 'Server', platform: 'server' }] }])
+  assert.match(readProjectFile(projectDir, '.env'), new RegExp(`^SIMPLEDATALOGS_KEY=${SECRET_KEY}$`, 'm'))
+
+  // The new key is refused once while it reaches the ingest servers, then accepted.
+  assert.equal(result.ingestRequests.length, 2)
+  assert.deepEqual(result.sleeps, [10_000])
+  assert.match(result.output, /Test event sent/)
+  assert.match(result.output, /Keep this project: open https:\/\/simpledatalogs\.com\/claim\/abc within 72 hours/)
+  assert.match(result.output, /claude mcp add --transport http simpledatalogs https:\/\/simpledatalogs\.com\/mcp/)
+})
+
+test('with nobody at the terminal and no --yes, it shows the diff and starts and writes nothing', async (testContext) => {
+  const projectDir = copyFixture(testContext, 'nextjs')
+  const before = readProjectFile(projectDir, '.env.local')
+  const result = await runAsAgent(projectDir, [])
+
+  assert.equal(result.exitCode, 2)
+  assert.match(result.output, /NEXT_PUBLIC_SIMPLEDATALOGS_KEY=sdl_pub_\(new key\)/)
+  assert.match(result.output, /run again with --yes/)
+  assert.equal(result.claimRequests.length, 0)
+  assert.equal(readProjectFile(projectDir, '.env.local'), before)
+})
+
+test('--dry-run shows the changes and calls nothing; --json prints one object an agent can read', async (testContext) => {
+  const dryRun = await runAsAgent(copyFixture(testContext, 'vite-react'), ['--dry-run', '--name', 'shopfront'])
+  assert.equal(dryRun.exitCode, 0)
+  assert.match(dryRun.output, /A new project "shopfront" starts only if you go ahead/)
+  assert.match(dryRun.output, /Dry run: nothing was written/)
+  assert.equal(dryRun.claimRequests.length + dryRun.ingestRequests.length, 0)
+
+  const projectDir = copyFixture(testContext, 'express')
+  const jsonRun = await runAsAgent(projectDir, ['--yes', '--json'])
+  const answer = JSON.parse(jsonRun.output)
+
+  assert.equal(answer.exit_code, 0)
+  assert.equal(answer.framework, 'node')
+  assert.equal(answer.key_source, 'new_project')
+  assert.equal(answer.written, true)
+  assert.equal(answer.claim_url, 'https://simpledatalogs.com/claim/abc')
+  assert.equal(answer.test_status, 202)
+  assert.ok(answer.changes.some((change) => change.path === '.env' && change.diff.includes('SIMPLEDATALOGS_KEY')))
+
+  // Run again: the key in .env is reused, nothing changes and no second project starts.
+  const rerun = JSON.parse((await runAsAgent(projectDir, ['--yes', '--json', '--no-test'])).output)
+  assert.equal(rerun.key_source, 'env_file')
+  assert.equal(rerun.claim_url, undefined)
+  assert.deepEqual(rerun.changes.map((change) => change.path), [])
+})
+
+test('an env file the .gitignore misses is added to it; one it covers is left alone', async (testContext) => {
+  const uncoveredDir = copyFixture(testContext, 'express')
+  writeFileSync(join(uncoveredDir, '.gitignore'), 'node_modules\n')
+  await runAsAgent(uncoveredDir, ['--key', SECRET_KEY, '--yes', '--no-test'])
+  assert.equal(readProjectFile(uncoveredDir, '.gitignore'), 'node_modules\n.env\n')
+
+  const coveredDir = copyFixture(testContext, 'express')
+  writeFileSync(join(coveredDir, '.gitignore'), 'node_modules\n.env*\n')
+  await runAsAgent(coveredDir, ['--key', SECRET_KEY, '--yes', '--no-test'])
+  assert.equal(readProjectFile(coveredDir, '.gitignore'), 'node_modules\n.env*\n')
+})
+
+test('a refused start says why and writes nothing', async (testContext) => {
+  const projectDir = copyFixture(testContext, 'express')
+  const before = readProjectFile(projectDir, '.env')
+  const result = await runAsAgent(projectDir, ['--yes'], { claimStatus: 429 })
+
+  assert.equal(result.exitCode, 1)
+  assert.match(result.output, /Too many projects started/)
+  assert.equal(readProjectFile(projectDir, '.env'), before)
+  assert.equal(result.ingestRequests.length, 0)
 })

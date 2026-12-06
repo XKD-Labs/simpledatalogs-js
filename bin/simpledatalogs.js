@@ -9,7 +9,7 @@ import { runInit } from '../cli/init.js'
 const [commandName, ...commandArguments] = process.argv.slice(2)
 
 if (commandName !== 'init') {
-  console.log('Usage: npx simpledatalogs init [--key sdl_pub_…] [--framework name] [--endpoint url] [--app-url url] [--yes] [--no-test]')
+  console.log('Usage: npx simpledatalogs init [--key sdl_pub_…] [--name project] [--framework name] [--yes] [--dry-run] [--json] [--no-test] [--endpoint url] [--app-url url]\nWith no key, it starts a new project without an account after you say yes, and prints a link to keep it.')
   process.exit(commandName === undefined || commandName === '--help' ? 0 : 1)
 }
 
@@ -35,6 +35,7 @@ const exitCode = await runInit(commandArguments, {
   print: (text) => console.log(text),
   ask: askQuestion,
   fetch: globalThis.fetch,
+  isInteractive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
 })
 
 terminal.close()
