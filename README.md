@@ -124,10 +124,10 @@ Pass an object for finer control: `autocapture: { errors: false, outboundLinks: 
 One minified file (`dist/simpledatalogs.min.js`, ~9 KB gzipped) for sites without a bundler. The tag is the opt-in, so autocapture is on, in **web mode**: no cookies and no browser storage, so no consent banner is needed for it.
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/simpledatalogs@0.5.0/dist/simpledatalogs.min.js" data-key="sdl_pub_…" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/simpledatalogs@0.6.0/dist/simpledatalogs.min.js" data-key="sdl_pub_…" defer></script>
 ```
 
-- unpkg works too: `https://unpkg.com/simpledatalogs@0.5.0/dist/simpledatalogs.min.js`.
+- unpkg works too: `https://unpkg.com/simpledatalogs@0.6.0/dist/simpledatalogs.min.js`.
 - Attributes: `data-key` (required), `data-endpoint`, `data-autocapture="false"` (manual calls only), `data-outbound-links="false"`, `data-storage="true"` (a stored outbox and tab sessions, as in the npm package).
 - Visitors and visits are counted by the server from a daily-rotating hash, so the page sends only page views, clicks and errors; events wait in memory and go out on page hide.
 - Clicks: `<button data-track="signup" data-track-plan="pro">` sends `signup` with `plan` and the page path.

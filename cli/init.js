@@ -31,7 +31,7 @@ const NEW_KEY_RETRIES = 3
 const NEW_KEY_RETRY_DELAY_MS = 10_000
 
 // The script tag URL, pinned to this package's version.
-const SCRIPT_TAG_VERSION = '0.5.0'
+const SCRIPT_TAG_VERSION = '0.6.0'
 
 /** Detects the framework of the project in `projectDir`, or null when none is recognized. */
 export function detectFramework(projectDir) {
@@ -313,7 +313,7 @@ export async function sendTestEvent({ endpoint, ingestKey, framework, fetchFunct
   try {
     const response = await fetchFunction(`${endpoint.replace(/\/+$/, '')}/v1/ingest`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${ingestKey}`, 'Content-Type': 'application/json', 'User-Agent': 'simpledatalogs-cli/0.5.0' },
+      headers: { Authorization: `Bearer ${ingestKey}`, 'Content-Type': 'application/json', 'User-Agent': 'simpledatalogs-cli/0.6.0' },
       body: JSON.stringify([testEvent]),
       signal: AbortSignal.timeout(10_000),
     })
@@ -329,7 +329,7 @@ export async function startProject({ appUrl, projectName, deployment, fetchFunct
   try {
     const response = await fetchFunction(`${appUrl.replace(/\/+$/, '')}/api/claims`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'simpledatalogs-cli/0.5.0' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'simpledatalogs-cli/0.6.0' },
       body: JSON.stringify({ project_name: projectName, deployments: [deployment] }),
       signal: AbortSignal.timeout(15_000),
     })

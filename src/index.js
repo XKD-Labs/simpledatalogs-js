@@ -8,7 +8,7 @@ import { defaultPageTargets, defaultProcessTarget, defaultStorage, isDevelopment
 export { chromeStorageAdapter } from './runtime.js'
 
 /** This SDK's version, sent in the User-Agent where the runtime allows one. */
-export const SDK_VERSION = '0.5.0'
+export const SDK_VERSION = '0.6.0'
 
 /** The production ingest host. */
 export const DEFAULT_ENDPOINT = 'https://edge.simpledatalogs.com'
